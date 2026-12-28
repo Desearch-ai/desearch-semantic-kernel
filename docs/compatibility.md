@@ -20,11 +20,25 @@ Sources:
 - [Desearch MCP tool and response contract](https://github.com/Desearch-ai/mcp-desearch/blob/42bb4ef2312c28976fb295521b6fda20132ef1fc/server.ts)
 - [Desearch remote MCP install instructions](https://github.com/Desearch-ai/mcp-desearch/blob/42bb4ef2312c28976fb295521b6fda20132ef1fc/README.md)
 
-The adapter calls only `web-search` using the public remote MCP endpoint and
+## Search behavior
+
+On 2026-12-28 the remote MCP `tools/list` schema for `search-api` required
+`query` (1 to 2000 characters) and offered no `start` offset. The adapter sends
+only the trimmed query. The service defaults to 10 results and the adapter
+applies `top` locally after validating and deduplicating sources.
+
+Omit `skip` or set it to the integer `0`. A nonzero offset raises `ValueError`
+before a request is sent. Semantic Kernel wraps this as `KernelInvokeException`
+when invoking the function. Callers that previously incremented `skip` should
+remove that pagination loop to avoid requesting the first page again.
+
+The adapter calls only `search-api` using the public remote MCP endpoint and
 runtime `x-api-key` authentication. It does not implement search logic, create
 a server, change the API, or manage OAuth. The shared MCP server supplies the
 tool title and read-only annotation. Response adaptation accepts the MCP tool's
-JSON text or structured content, including its documented data envelope.
+structured content or a single JSON payload alongside plain-text notices.
+For `results` entries with a title and HTTPS URL, the adapter joins text from
+`highlights` when a snippet or description is unavailable.
 
 Updates to Semantic Kernel's preview TextSearch contract or the remote MCP
 response can require a connector update. Run unit tests and the installed-wheel

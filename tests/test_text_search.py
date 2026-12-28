@@ -31,10 +31,10 @@ def search(monkeypatch):
 @pytest.mark.parametrize("output_type", [str, TextSearchResult, "Any"])
 async def test_text_search_contract_and_mapping(search, output_type):
     assert isinstance(search, TextSearch)
-    result = await search.search(" docs ", output_type=output_type, top=1, skip=10)
+    result = await search.search(" docs ", output_type=output_type, top=1, skip=0)
     rows = [row async for row in result.results]
     assert len(rows) == 1
-    search._call_tool.assert_awaited_once_with("docs", 10)
+    search._call_tool.assert_awaited_once_with("docs")
     assert result.total_count is None
     if output_type is TextSearchResult:
         assert rows[0] == TextSearchResult(name="Docs", value="Search", link="https://desearch.ai")
@@ -58,7 +58,7 @@ async def test_real_kernel_function_invocation(search):
     assert json.loads(result.value[0])["link"] == "https://desearch.ai"
 
 
-@pytest.mark.parametrize("query", ["", "  ", None, 123, "x" * 4097])
+@pytest.mark.parametrize("query", ["", "  ", None, 123, "x" * 2001])
 async def test_bad_query_never_calls_network(search, query):
     with pytest.raises(ValueError):
         await search.search(query)
@@ -73,7 +73,9 @@ async def test_bad_query_never_calls_network(search, query):
         {"top": True},
         {"top": "2"},
         {"skip": -1},
-        {"skip": 1001},
+        {"skip": 1},
+        {"skip": 1000},
+        {"skip": False},
         {"skip": True},
         {"filter": "site:example.com"},
         {"include_total_count": True},
@@ -118,6 +120,21 @@ def test_response_envelopes(container):
     rows = [{"title": "Docs", "link": "https://desearch.ai"}]
     assert _parse_response(response({container: rows}))[0]["title"] == "Docs"
     assert _parse_response(response(rows))[0]["snippet"] == ""
+
+
+def test_search_api_results_with_trailing_notice():
+    row = {"title": "Docs", "url": "https://example.com", "highlights": ["First", "Second"]}
+    result = response({"results": [row]})
+    result.content.append(TextContent(type="text", text="Service notice"))
+    assert _parse_response(result) == [
+        {"title": "Docs", "link": "https://example.com", "snippet": "First Second"}
+    ]
+
+
+def test_structured_search_api_highlights():
+    row = {"title": "Docs", "url": "https://example.com", "highlights": [None, "Passage"]}
+    result = CallToolResult(content=[], structuredContent={"results": [row]})
+    assert _parse_response(result)[0]["snippet"] == "Passage"
 
 
 def test_structured_response_and_untrusted_rows():
@@ -166,8 +183,21 @@ async def test_top_caps_results(search):
 
 
 async def test_accepted_boundary_values(search):
-    await search.search("x" * 4096, top=10, skip=1000)
-    search._call_tool.assert_awaited_once_with("x" * 4096, 1000)
+    await search.search("x" * 2000, top=10)
+    search._call_tool.assert_awaited_once_with("x" * 2000)
+
+
+async def test_kernel_rejects_nonzero_skip_before_network(search, caplog):
+    kernel = Kernel()
+    kernel.add_function(plugin_name="desearch", function=search.create_search_function())
+    with pytest.raises(KernelInvokeException):
+        await kernel.invoke(
+            plugin_name="desearch",
+            function_name="search",
+            arguments=KernelArguments(query="docs", skip=10),
+        )
+    search._call_tool.assert_not_called()
+    assert "skip must be 0" in caplog.text
 
 
 async def test_kernel_rejects_unsupported_top_before_network(search, caplog):
@@ -207,9 +237,9 @@ async def test_transport_uses_runtime_header_and_closes(monkeypatch):
 
     monkeypatch.setattr("desearch_semantic_kernel.text_search.streamable_http_client", transport)
     monkeypatch.setattr("desearch_semantic_kernel.text_search.ClientSession", make_session)
-    await DesearchTextSearch("runtime-secret-sentinel").search("docs", skip=20)
+    await DesearchTextSearch("runtime-secret-sentinel").search(" docs ")
     session.initialize.assert_awaited_once()
-    session.call_tool.assert_awaited_once_with("web-search", {"query": "docs", "start": 20})
+    session.call_tool.assert_awaited_once_with("search-api", {"query": "docs"})
     assert events == ["open", "closed"]
 
 

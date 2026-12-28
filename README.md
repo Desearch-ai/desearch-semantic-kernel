@@ -7,9 +7,10 @@ titles, snippets, and HTTPS sources to Semantic Kernel functions.
 ## Install from source
 
 Requires Python 3.11 through 3.14. This package has not been published to a registry.
+Run this command from the repository root.
 
 ```sh
-python -m pip install /path/to/desearch-semantic-kernel-integration
+python -m pip install .
 ```
 
 Supply `DESEARCH_API_KEY` through your runtime's secret manager or environment.
@@ -54,9 +55,12 @@ from system instructions.
 
 ## Options and results
 
-- `query`: nonblank text, at most 4096 characters.
+The limits below reflect the [compatibility check](docs/compatibility.md).
+
+- `query`: nonblank text, at most 2000 characters.
 - `top`: 1 to 10, default 5. Caps results from one upstream page locally.
-- `skip`: 0 to 1000, default 0. Passed to MCP's `start` offset.
+- `skip`: omit it or pass `0`. The MCP `search-api` tool has no offset. A nonzero
+  value raises an error before network access.
 - `timeout`: positive finite seconds, default 60, for the entire search lifecycle.
 - `output_type`: `str` includes title, snippet, and source URL; `TextSearchResult`
   maps to `name`, `value`, `link`; `"Any"` returns normalized dictionaries with

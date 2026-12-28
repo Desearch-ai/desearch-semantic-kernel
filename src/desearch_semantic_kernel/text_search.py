@@ -30,10 +30,17 @@ def _parse_response(result: CallToolResult) -> list[dict[str, str]]:
         if result.structuredContent is not None:
             body = result.structuredContent
         else:
-            blocks = [block.text for block in result.content if isinstance(block, TextContent)]
-            if len(blocks) != 1:
+            # search-api may include a plain-text notice alongside the JSON result.
+            bodies = []
+            for block in result.content:
+                if isinstance(block, TextContent):
+                    try:
+                        bodies.append(json.loads(block.text))
+                    except json.JSONDecodeError:
+                        continue
+            if len(bodies) != 1:
                 raise ValueError
-            body = json.loads(blocks[0])
+            body = bodies[0]
         rows = body if isinstance(body, list) else None
         if isinstance(body, dict):
             for key in ("data", "organic", "results", "search_results", "items", "search"):
@@ -52,6 +59,8 @@ def _parse_response(result: CallToolResult) -> list[dict[str, str]]:
             snippet = row.get("snippet", row.get("description", ""))
             if snippet is None:
                 snippet = ""
+            if snippet == "" and isinstance(row.get("highlights"), list):
+                snippet = " ".join(part for part in row["highlights"] if isinstance(part, str))
             if not isinstance(title, str) or not title.strip() or not isinstance(link, str):
                 continue
             try:
@@ -93,7 +102,7 @@ class DesearchTextSearch(TextSearch):
         self._api_key = SecretStr(key)
         self._timeout = timeout
 
-    async def _call_tool(self, query: str, skip: int) -> CallToolResult:
+    async def _call_tool(self, query: str) -> CallToolResult:
         # All contexts close in the calling task; cancellation propagates to the caller.
         try:
             async with asyncio.timeout(self._timeout):
@@ -106,9 +115,7 @@ class DesearchTextSearch(TextSearch):
                     async with streamable_http_client(MCP_URL, http_client=client) as streams:
                         async with ClientSession(streams[0], streams[1]) as session:
                             await session.initialize()
-                            return await session.call_tool(
-                                "web-search", {"query": query, "start": skip}
-                            )
+                            return await session.call_tool("search-api", {"query": query})
         except Exception:
             # SDK failures may contain remote response bodies. Never expose or chain them.
             raise DesearchSearchError(
@@ -126,22 +133,22 @@ class DesearchTextSearch(TextSearch):
         include_total_count: bool = False,
         **kwargs: Any,
     ) -> KernelSearchResults:
-        """Return up to ten HTTPS sources from one MCP web-search page.
+        """Return up to ten HTTPS sources from one MCP search-api response.
 
-        skip is the upstream result offset. top is a local cap on that page.
+        Only skip=0 is supported. top caps the results locally.
         Filtering and total counts are unsupported and rejected before network access.
         """
-        if not isinstance(query, str) or not query.strip() or len(query) > 4096:
-            raise ValueError("query must contain 1 to 4096 characters and non-whitespace text.")
+        if not isinstance(query, str) or not query.strip() or len(query) > 2000:
+            raise ValueError("query must contain 1 to 2000 characters and non-whitespace text.")
         if type(top) is not int or not 1 <= top <= 10:
             raise ValueError("top must be an integer from 1 to 10.")
-        if type(skip) is not int or not 0 <= skip <= 1000:
-            raise ValueError("skip must be an integer from 0 to 1000.")
+        if type(skip) is not int or skip != 0:
+            raise ValueError("skip must be 0 because search-api does not support offsets.")
         if filter is not None or include_total_count or kwargs:
             raise ValueError("Filters, total counts, and extra search options are unsupported.")
         if output_type not in (str, TextSearchResult, "Any"):
             raise ValueError("output_type must be str, TextSearchResult, or 'Any'.")
-        rows = _parse_response(await self._call_tool(query.strip(), skip))[:top]
+        rows = _parse_response(await self._call_tool(query.strip()))[:top]
 
         async def results() -> AsyncIterator[Any]:
             for row in rows:
