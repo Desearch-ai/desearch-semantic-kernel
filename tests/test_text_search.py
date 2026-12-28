@@ -187,14 +187,15 @@ async def test_accepted_boundary_values(search):
     search._call_tool.assert_awaited_once_with("x" * 2000)
 
 
-async def test_kernel_rejects_nonzero_skip_before_network(search, caplog):
+@pytest.mark.parametrize("options", [{"skip": 10}, {"skip": -1}, {"skip": 10, "top": 0}])
+async def test_kernel_rejects_nonzero_skip_before_network(search, caplog, options):
     kernel = Kernel()
     kernel.add_function(plugin_name="desearch", function=search.create_search_function())
     with pytest.raises(KernelInvokeException):
         await kernel.invoke(
             plugin_name="desearch",
             function_name="search",
-            arguments=KernelArguments(query="docs", skip=10),
+            arguments=KernelArguments(query="docs", **options),
         )
     search._call_tool.assert_not_called()
     assert "skip must be 0" in caplog.text

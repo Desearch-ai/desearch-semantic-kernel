@@ -5,7 +5,8 @@ import json
 import math
 import os
 from collections.abc import AsyncIterator
-from typing import Any, Literal
+from functools import wraps
+from typing import Any, Literal, cast
 from urllib.parse import urlsplit
 
 import httpx
@@ -15,12 +16,18 @@ from mcp.types import CallToolResult, TextContent
 from pydantic import SecretStr
 from semantic_kernel.data.text_search import KernelSearchResults, TextSearch, TextSearchResult
 from semantic_kernel.exceptions import TextSearchException
+from semantic_kernel.functions import KernelFunctionFromMethod
 
 MCP_URL = "https://mcp.desearch.ai/mcp"
 
 
 class DesearchSearchError(TextSearchException):
     """A sanitized transport, authentication, tool, or response failure."""
+
+
+def _validate_skip(skip: int) -> None:
+    if type(skip) is not int or skip != 0:
+        raise ValueError("skip must be 0 because search-api does not support offsets.")
 
 
 def _parse_response(result: CallToolResult) -> list[dict[str, str]]:
@@ -102,6 +109,20 @@ class DesearchTextSearch(TextSearch):
         self._api_key = SecretStr(key)
         self._timeout = timeout
 
+    @wraps(TextSearch.create_search_function)
+    def create_search_function(self, *args: Any, **kwargs: Any) -> KernelFunctionFromMethod:
+        function = cast(KernelFunctionFromMethod, super().create_search_function(*args, **kwargs))
+        method = function.method
+
+        @wraps(method)
+        async def checked_search(**arguments: Any) -> list[str]:
+            # Semantic Kernel discards all overrides if any option fails validation.
+            _validate_skip(arguments.get("skip", 0))
+            return await method(**arguments)
+
+        function.method = checked_search
+        return function
+
     async def _call_tool(self, query: str) -> CallToolResult:
         # All contexts close in the calling task; cancellation propagates to the caller.
         try:
@@ -142,8 +163,7 @@ class DesearchTextSearch(TextSearch):
             raise ValueError("query must contain 1 to 2000 characters and non-whitespace text.")
         if type(top) is not int or not 1 <= top <= 10:
             raise ValueError("top must be an integer from 1 to 10.")
-        if type(skip) is not int or skip != 0:
-            raise ValueError("skip must be 0 because search-api does not support offsets.")
+        _validate_skip(skip)
         if filter is not None or include_total_count or kwargs:
             raise ValueError("Filters, total counts, and extra search options are unsupported.")
         if output_type not in (str, TextSearchResult, "Any"):
